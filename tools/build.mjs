@@ -18,6 +18,9 @@ const configPath = opt('config', join(root, 'site.config.json'));
 const assets = opt('assets', null);
 const out = opt('out', join(root, 'dist'));
 
+// Width x height from a PNG's header.
+const pngSize = f => { const b = readFileSync(f); return `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`; };
+
 const c = JSON.parse(readFileSync(configPath, 'utf8'));
 const need = (cond, msg) => { if (!cond) { console.error(`site config: ${msg}`); process.exit(1); } };
 need(c.site && c.site.name && /^https?:\/\//.test(c.site.url || ''), 'site.name and site.url (https://…) are required');
@@ -79,11 +82,22 @@ writeFileSync(join(out, 'site.webmanifest'), JSON.stringify({
   display: 'standalone',
   background_color: m.backgroundColor || '#f8f8f6',
   theme_color: m.themeColor || '#1a1a1a',
+  // The apple touch icon is a full-bleed square, so Android can use it as a maskable icon (it rounds or crops it itself).
   icons: [
-    { src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
-    { src: '/logo.png', sizes: '512x512', type: 'image/png' },
-    { src: '/logo.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
+    { src: '/apple-touch-icon.png', sizes: pngSize(join(out, 'apple-touch-icon.png')), type: 'image/png', purpose: 'any maskable' },
+    { src: '/logo.png', sizes: pngSize(join(out, 'logo.png')), type: 'image/png' },
+    { src: '/logo.svg', sizes: 'any', type: 'image/svg+xml' },
   ],
 }, null, 2) + '\n');
+
+// robots.txt and sitemap.xml, unless you put your own in the assets folder. Only public pages are listed;
+// private galleries are not (their lock screens are also marked noindex).
+const pages = ['/', '/cv', ...(c.projects ? ['/projects', ...paged.map(i => '/projects/' + slugOf(i))] : [])];
+if (!existsSync(join(out, 'sitemap.xml'))) {
+  writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages.map(p => `  <url><loc>${c.site.url}${p === '/' ? '' : p}</loc></url>`).join('\n')}\n</urlset>\n`);
+}
+if (!existsSync(join(out, 'robots.txt'))) {
+  writeFileSync(join(out, 'robots.txt'), `User-agent: *\nDisallow: /api/\n\nSitemap: ${c.site.url}/sitemap.xml\n`);
+}
 
 console.log(`built ${out}${vaultOn ? ' (vault enabled)' : ''}`);
