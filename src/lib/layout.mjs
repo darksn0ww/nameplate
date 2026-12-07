@@ -28,7 +28,9 @@ export const toggles = () => `
 export const icons = () => `
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">`;
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="theme-color" content="#f8f8f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)">`;
 
 // Tab bar. The Projects tab only appears when the config has a "projects" section.
 export const nav = (current, c) => {
