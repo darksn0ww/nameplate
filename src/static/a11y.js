@@ -1,5 +1,5 @@
 // Shared behaviour for the theme / contrast / text-size toggles.
-// The initial attributes are applied by a tiny inline script in each page's <head>
+// The initial attributes are applied by theme-init.js in each page's <head>
 // (to avoid a flash); this wires up the buttons and keeps aria-pressed in sync.
 (function () {
   var html = document.documentElement;

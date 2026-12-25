@@ -140,7 +140,8 @@ async function makeSession(env, vaults) {
   return `${payload}.${sig}`;
 }
 
-// Returns { v: [vault ids] } for a valid session, otherwise null.
+// Returns { v: [vault ids] } for a valid session, otherwise null. Vaults since removed from
+// VAULT_PASSWORDS are dropped, so removing one also locks out its existing cookies.
 async function getSession(request, env) {
   if (!configured(env)) return null;
   const cookies = request.headers.get('Cookie') || '';
@@ -157,7 +158,9 @@ async function getSession(request, env) {
     if (typeof data.e !== 'number' || data.e < Date.now()) return null;
     if (data.s !== String(env.SESSION_EPOCH || '')) return null;
     if (!Array.isArray(data.v) || !data.v.every(id => typeof id === 'string' && ID_RE.test(id))) return null;
-    return { v: data.v };
+    const current = vaultPasswords(env);
+    const v = data.v.filter(id => Object.hasOwn(current, id));
+    return v.length ? { v } : null;
   } catch {
     return null;
   }
@@ -216,10 +219,14 @@ async function handleAuth(request, env) {
 }
 
 // ── /api/vault and /api/manifest ────────────────────────────────────────────
-async function handleVault(request, env, url) {
+// The vault this request may read, or null without a session that unlocks it.
+async function sessionVault(request, env, url) {
   const session = await getSession(request, env);
-  if (!session) return json({ error: 'unauthorized' }, 401);
-  const id = activeVault(session, url);
+  return session && activeVault(session, url);
+}
+
+async function handleVault(request, env, url) {
+  const id = await sessionVault(request, env, url);
   if (!id) return json({ error: 'unauthorized' }, 401);
   const object = await env.PHOTOS.get(`${id}/vault.json`);
   if (!object) return json({ error: 'vault_missing' }, 404);
@@ -229,9 +236,7 @@ async function handleVault(request, env, url) {
 }
 
 async function handleManifest(request, env, url) {
-  const session = await getSession(request, env);
-  if (!session) return json({ error: 'unauthorized' }, 401);
-  const id = activeVault(session, url);
+  const id = await sessionVault(request, env, url);
   if (!id) return json({ error: 'unauthorized' }, 401);
   const object = await env.PHOTOS.get(`${id}/photos.json`);
   if (!object) return json({ error: 'manifest_missing' }, 404);
@@ -312,89 +317,95 @@ async function harden(response, url, base, env) {
   return res;
 }
 
+// ── routing ─────────────────────────────────────────────────────────────────
+async function route(request, env, url, base) {
+  const path = url.pathname;
+  const method = request.method;
+  const redirects = jsonVar(env.REDIRECTS, {});
+  const shortHosts = new Set(String(env.SHORT_HOSTS || '').split(',').map(h => h.trim()).filter(Boolean));
+
+  // Short hosts: short links, everything else goes to the main site
+  if (shortHosts.has(url.hostname) && env.CANONICAL) {
+    if (Object.hasOwn(redirects, path)) {
+      return new Response(null, { status: 302, headers: { Location: new URL(redirects[path], env.CANONICAL).toString() } });
+    }
+    return new Response(null, { status: 301, headers: { Location: env.CANONICAL + path + url.search } });
+  }
+
+  // Short links
+  if (Object.hasOwn(redirects, path)) {
+    const target = new URL(redirects[path], url.origin).toString();
+    return new Response(null, { status: 302, headers: { Location: target } });
+  }
+
+  // API
+  if (path === '/api/auth') {
+    if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    return await handleAuth(request, env);
+  }
+  if (path === '/api/logout') {
+    if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie('', 0) });
+  }
+  if (path === '/api/session') {
+    return (await getSession(request, env)) ? json({ ok: true }) : json({ error: 'unauthorized' }, 401);
+  }
+  if (path === '/api/vault') return await handleVault(request, env, url);
+  if (path === '/api/manifest') return await handleManifest(request, env, url);
+
+  // Photos (private R2)
+  if (path.startsWith('/photo/') && (method === 'GET' || method === 'HEAD')) {
+    let key;
+    try { key = decodeURIComponent(path.slice('/photo/'.length)); } catch { key = ''; }
+    return await handlePhoto(request, env, key, url.searchParams.has('download'));
+  }
+
+  // Pages and static assets
+  if (method !== 'GET' && method !== 'HEAD') {
+    return new Response('Method not allowed', { status: 405 });
+  }
+  const clean = path.length > 1 ? path.replace(/\/$/, '') : path;
+  let page = PAGE_MAP[clean];
+  if (/^\/projects\/[a-z0-9-]+$/.test(clean)) page = clean + '.html'; // project pages, see projects.mjs
+  if (clean === base) page = '/_v/index.html';
+  else if (clean.startsWith(base + '/watch/') && clean.split('/').length === base.split('/').length + 2) page = '/_v/video.html';
+  // Match private files on a normalised path (decoded, no doubled slashes, lower case), so a
+  // differently spelled URL can never slip past the check even if the asset layer accepts it.
+  let plain = path;
+  try { plain = decodeURIComponent(path); } catch { /* keep the raw path */ }
+  plain = plain.replace(/\/{2,}/g, '/').toLowerCase();
+  const isPrivate = PRIVATE.has(page || plain);
+  if (isPrivate && !(await getSession(request, env))) {
+    if ((page || plain) === '/_v/video.html') {
+      return new Response(null, { status: 302, headers: { Location: base, 'Cache-Control': 'no-store' } });
+    }
+    return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
+  }
+  const target = page ? new Request(url.origin + page, request) : request;
+  const asset = await env.ASSETS.fetch(target);
+  if (asset.status === 404) {
+    return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+  if (isPrivate) {
+    const res = new Response(asset.body, asset);
+    res.headers.set('Cache-Control', 'private, no-store');
+    return res;
+  }
+  return asset;
+}
+
 // ── entry point ─────────────────────────────────────────────────────────────
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
     const base = vaultPath(env);
-    const finalize = (response, u, b) => harden(response, u, b, env);
-    const redirects = jsonVar(env.REDIRECTS, {});
-    const shortHosts = new Set(String(env.SHORT_HOSTS || '').split(',').map(h => h.trim()).filter(Boolean));
-
+    let response;
     try {
-      // Short hosts: short links, everything else goes to the main site
-      if (shortHosts.has(url.hostname) && env.CANONICAL) {
-        if (Object.hasOwn(redirects, path)) {
-          return finalize(new Response(null, { status: 302, headers: { Location: new URL(redirects[path], env.CANONICAL).toString() } }), url, base);
-        }
-        return finalize(new Response(null, { status: 301, headers: { Location: env.CANONICAL + path + url.search } }), url, base);
-      }
-
-      // Short links
-      if (Object.hasOwn(redirects, path)) {
-        const target = new URL(redirects[path], url.origin).toString();
-        return finalize(new Response(null, { status: 302, headers: { Location: target } }), url, base);
-      }
-
-      // API
-      if (path === '/api/auth') {
-        if (method !== 'POST') return finalize(json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' }), url, base);
-        return finalize(await handleAuth(request, env), url, base);
-      }
-      if (path === '/api/logout') {
-        if (method !== 'POST') return finalize(json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' }), url, base);
-        return finalize(json({ ok: true }, 200, { 'Set-Cookie': sessionCookie('', 0) }), url, base);
-      }
-      if (path === '/api/session') {
-        return finalize((await getSession(request, env)) ? json({ ok: true }) : json({ error: 'unauthorized' }, 401), url, base);
-      }
-      if (path === '/api/vault') return finalize(await handleVault(request, env, url), url, base);
-      if (path === '/api/manifest') return finalize(await handleManifest(request, env, url), url, base);
-
-      // Photos (private R2)
-      if (path.startsWith('/photo/') && (method === 'GET' || method === 'HEAD')) {
-        let key;
-        try { key = decodeURIComponent(path.slice('/photo/'.length)); } catch { key = ''; }
-        return finalize(await handlePhoto(request, env, key, url.searchParams.has('download')), url, base);
-      }
-
-      // Pages and static assets
-      if (method !== 'GET' && method !== 'HEAD') {
-        return finalize(new Response('Method not allowed', { status: 405 }), url, base);
-      }
-      const clean = path.length > 1 ? path.replace(/\/$/, '') : path;
-      let page = PAGE_MAP[clean];
-      if (/^\/projects\/[a-z0-9-]+$/.test(clean)) page = clean + '.html'; // project pages, see projects.mjs
-      if (clean === base) page = '/_v/index.html';
-      else if (clean.startsWith(base + '/watch/') && clean.split('/').length === base.split('/').length + 2) page = '/_v/video.html';
-      // Match private files on a normalised path (decoded, no doubled slashes, lower case), so a
-      // differently spelled URL can never slip past the check even if the asset layer accepts it.
-      let plain = path;
-      try { plain = decodeURIComponent(path); } catch { /* keep the raw path */ }
-      plain = plain.replace(/\/{2,}/g, '/').toLowerCase();
-      const isPrivate = PRIVATE.has(page || plain);
-      if (isPrivate && !(await getSession(request, env))) {
-        if ((page || plain) === '/_v/video.html') {
-          return finalize(new Response(null, { status: 302, headers: { Location: base, 'Cache-Control': 'no-store' } }), url, base);
-        }
-        return finalize(new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } }), url, base);
-      }
-      const target = page ? new Request(url.origin + page, request) : request;
-      const asset = await env.ASSETS.fetch(target);
-      if (asset.status === 404) {
-        return finalize(new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }), url, base);
-      }
-      if (isPrivate) {
-        const res = new Response(asset.body, asset);
-        res.headers.set('Cache-Control', 'private, no-store');
-        return finalize(res, url, base);
-      }
-      return finalize(asset, url, base);
+      response = await route(request, env, url, base);
     } catch (err) {
       console.error('worker error', err && err.stack || err);
-      return finalize(new Response('Internal error', { status: 500 }), url, base);
+      response = new Response('Internal error', { status: 500 });
     }
+    return harden(response, url, base, env);
   },
 };
