@@ -102,14 +102,14 @@ Bucket layout, for reference: `<vault-id>/vault.json`, `<vault-id>/photos.json`,
 The first two points and the rate limit apply only if you enable private galleries.
 
 - Photos and `vault.json` are only served by the Worker, after the cookie is checked for that vault. Anyone with a vault's password sees that whole vault.
-- The session cookie is `__Host-`, HttpOnly, Secure, SameSite=Lax, HMAC-signed, lasts 14 days, and lists which vaults it unlocks. Set `SESSION_EPOCH` in `[vars]` to any new text (or rotate `AUTH_SECRET`) and redeploy to sign everyone out, for instance after removing a vault password. Going back to the main site from a vault ends the visitor's own session.
+- The session cookie is `__Host-`, HttpOnly, Secure, SameSite=Lax, HMAC-signed, lasts 14 days, and lists which vaults it unlocks. Set `SESSION_EPOCH` in `[vars]` to any new text (or rotate `AUTH_SECRET`) and redeploy to sign everyone out, for instance after changing a vault password. Removing a whole vault from `VAULT_PASSWORDS` locks out its cookies without this. Going back to the main site from a vault ends the visitor's own session.
 - **Use long passphrases** for vaults (the setup script warns about passwords under 12 characters). A passphrase plus the rate limits below is what protects a vault.
 - Login attempts are limited per IP by the `AUTH_LIMITER` binding in `wrangler.toml`. That limit is per Cloudflare location, so also add a WAF rule: in the Cloudflare dashboard go to Security, WAF, Rate limiting rules, and match `POST` to path `/api/auth`, **5 requests per 10 seconds per IP**, action **Block**.
 - Never enable public access, or attach a custom domain, to the R2 bucket.
 
 ### Security headers
 
-The Worker adds these to every response it serves (see `finalize()` and `CSP` in `worker.js`), so you get them without any setup:
+The Worker adds these to every response it serves (see `harden()` and `csp()` in `worker.js`), so you get them without any setup:
 
 | Header | Why |
 | --- | --- |

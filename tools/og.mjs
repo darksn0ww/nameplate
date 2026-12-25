@@ -7,19 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { esc } from '../src/lib/layout.mjs';
-import { project } from './lib/util.mjs';
+import { findBrowser, project } from './lib/util.mjs';
 
 const dir = project();
 const c = JSON.parse(readFileSync(join(dir, 'site.config.json'), 'utf8'));
 const out = join(dir, existsSync(join(dir, 'assets')) ? 'assets' : 'src/static', 'og.png');
-const candidates = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-];
-const browser = candidates.find(b => (b.includes('/') || b.includes('\\') ? existsSync(b) : spawnSync(b, ['--version']).status === 0));
+const browser = findBrowser();
 if (!browser) { console.error('Install Chrome, Chromium or Edge to make the share image, or put your own 1200x630 og.png in your assets folder.'); process.exit(1); }
 
 const accent = '#b04a2f'; // the template's terracotta

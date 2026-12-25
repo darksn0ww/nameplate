@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { project, TYPES } from './lib/util.mjs';
+import { findBrowser, project, TYPES } from './lib/util.mjs';
 
 const MIME = { ...TYPES, '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 
@@ -21,14 +21,7 @@ const assets = opt('assets', existsSync(join(dir, 'assets')) ? join(dir, 'assets
 const out = join(assets || join(dir, 'src/static'), 'cv.pdf');
 const build = join(fileURLToPath(new URL('.', import.meta.url)), 'build.mjs');
 
-const candidates = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-];
-const browser = candidates.find(b => (b.includes('/') || b.includes('\\') ? existsSync(b) : spawnSync(b, ['--version']).status === 0));
+const browser = findBrowser();
 if (!browser) { console.error('Install Chrome, Chromium or Edge to make the PDF.'); process.exit(1); }
 
 const tmp = mkdtempSync(join(tmpdir(), 'cv-'));

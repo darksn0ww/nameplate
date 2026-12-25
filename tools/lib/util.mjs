@@ -34,3 +34,15 @@ export function r2Put(bucket, key, file, { local = false, dryRun = false } = {})
   const args = ['r2', 'object', 'put', `${bucket}/${key}`, '--file', file, '--content-type', TYPES[ext] || 'application/octet-stream', local ? '--local' : '--remote'];
   return wrangler(args, { dryRun, quiet: true });
 }
+
+// Path or command of an installed Chrome, Chromium or Edge, used to make the CV PDF and share image.
+export function findBrowser() {
+  const candidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ];
+  return candidates.find(b => (b.includes('/') || b.includes('\\') ? existsSync(b) : spawnSync(b, ['--version']).status === 0));
+}

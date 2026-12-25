@@ -92,6 +92,15 @@ test('forged, tampered and expired cookies are rejected', async () => {
   finally { Date.now = realNow; }
 });
 
+test('removing a vault locks out its existing cookies', async () => {
+  const headers = { Cookie: await cookieOf('battery staple', await cookieOf()) };
+  const without = { ...env, VAULT_PASSWORDS: JSON.stringify({ alpha: 'correct horse' }) };
+  assert.equal((await call('/photo/beta/ceremony/a.jpg', { headers }, without)).status, 403);
+  assert.equal((await call('/photo/alpha/ceremony/a.jpg', { headers }, without)).status, 200);
+  const none = { ...env, VAULT_PASSWORDS: JSON.stringify({ gamma: 'something else' }) };
+  assert.equal((await call('/api/session', { headers }, none)).status, 401);
+});
+
 test('photo path tricks never reach R2', async () => {
   const headers = { Cookie: await cookieOf() };
   for (const path of ['/photo/alpha/ceremony/..%2fphotos.json', '/photo/alpha/photos.json', '/photo/alpha/vault.json', '/photo/alpha/ceremony/a/b.jpg', '/photo/alpha/thumbnails/ceremony', '/photo/..%2fbeta/x/a.jpg']) {
